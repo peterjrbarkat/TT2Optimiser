@@ -79,6 +79,8 @@ REWARD_LIKE_RE = re.compile(r"^x?\d", re.IGNORECASE)
 ICON_RE = re.compile(r'XLOOKUP\(\s*"([^"]+)"\s*,\s*Images!', re.IGNORECASE)
 SHEET_ID_RE = re.compile(r"docs\.google\.com/spreadsheets/d/([\w-]+)")
 GID_RE = re.compile(r"[?&#]gid=(\d+)")
+# Live names go straight into the page and the Gemini prompt, so allow plain words only.
+SAFE_NAME_RE = re.compile(r"[A-Za-z][A-Za-z -]{0,29}")
 VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
 
 
@@ -409,6 +411,9 @@ def current_matrix(payload: bytes, keys: list[str]) -> Matrix:
         if not found:
             continue
         matrix = max(found, key=lambda m: len(m.ingredients))
+        unsafe = [name for name in matrix.ingredients if not SAFE_NAME_RE.fullmatch(name)]
+        if unsafe:
+            raise CleanerError(f"{sheet.name} has unexpected ingredient names: {unsafe}")
         filled = sum(a.classification in VALID for row in clean_matrix(matrix, keys) for a in row)
         if filled:
             version = VERSION_RE.search(sheet.name)

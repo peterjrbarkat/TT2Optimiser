@@ -105,6 +105,7 @@ def extract_counts_from_image(
         raise ScreenshotReadError("Missing API key.")
 
     try:
+        import httpx
         from google import genai
         from google.genai import errors, types
     except Exception as e:
@@ -182,6 +183,8 @@ Output must be JSON only."""
                 raise ScreenshotReadError("Google rejected the API key.") from exc
             failures.append(f"{model}: {exc.code}")
             continue
+        except httpx.HTTPError as exc:
+            raise ScreenshotReadError("Couldn't connect to Google.") from exc
         parsed = _load_json_object(full_text)
         if parsed and any(name in parsed for name in ingredient_names):
             known = {name: parsed[name] for name in ingredient_names if name in parsed}

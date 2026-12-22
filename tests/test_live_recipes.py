@@ -11,6 +11,7 @@ from unittest import mock
 import openpyxl
 import pandas as pd
 from google.genai import errors
+import httpx
 
 from src import genai_client, run_logging
 from src.alchemy_cleaner import CleanerError
@@ -75,6 +76,10 @@ class LiveRecipeTests(unittest.TestCase):
         self.assertEqual(live.skipped, ["Leaf + Leaf: 4 Moon Rocks", "Leaf + Sand: 1 Currency or 2 Currency"])
         self.assertEqual(live.frame.loc["Sand", "Leaf"], "")
 
+    def test_markup_in_ingredient_names_is_refused(self):
+        with self.assertRaisesRegex(CleanerError, "unexpected ingredient names"):
+            build(("8.2", {"names": ["<img src=x>", *NAMES[1:]]}))
+
     def test_no_usable_tab_fails(self):
         with self.assertRaises(CleanerError):
             build(("8.2", {"hidden": True}), ("Notes", {"fill": None}))
@@ -87,6 +92,8 @@ class GeminiTests(unittest.TestCase):
         def stream(model, contents, config):
             calls.append((model, contents[0].parts[1].text))
             reply = responses[len(calls) - 1]
+            if isinstance(reply, Exception):
+                raise reply
             if isinstance(reply, int):
                 raise errors.ClientError(reply, {"error": {"message": "x"}})
             return [SimpleNamespace(text=reply)]
@@ -113,6 +120,7 @@ class GeminiTests(unittest.TestCase):
         result, calls = self.read([401])
         self.assertIsInstance(result, genai_client.ScreenshotReadError)
         self.assertEqual(len(calls), 1)
+        self.assertIsInstance(self.read([httpx.ConnectError("down")])[0], genai_client.ScreenshotReadError)
         self.assertIsInstance(self.read([404] * 4)[0], genai_client.ScreenshotReadError)
 
 

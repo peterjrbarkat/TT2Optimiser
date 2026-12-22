@@ -100,7 +100,7 @@ if live:
         st.info("Recipes that aren't known yet are left out, so results will improve as players fill in the sheet.")
     if live.skipped:
         with st.expander(f"{len(live.skipped)} recipes in the sheet couldn't be read and are left out"):
-            st.write("\n".join(f"- {line}" for line in live.skipped))
+            st.text("\n".join(live.skipped))
 else:
     st.warning("The community sheet can't be reached right now. Using the last saved recipes, which may be out of date.")
 if st.button("Check the sheet for new recipes"):
