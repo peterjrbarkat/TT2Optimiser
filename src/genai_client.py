@@ -3,6 +3,33 @@ import json
 import re
 from typing import Dict, List, Optional, Tuple
 
+# Newest stable model in Google's fast tier first, then the ones it replaced.
+# Google's names no longer carry a sortable version (Helium succeeded Hydrogen,
+# which succeeded 3.8 Flash), and "-latest" aliases may serve previews, so the
+# order is set here. The alias is only a last resort if every model is retired.
+# Set GEMINI_MODEL in secrets or the environment to try another model first.
+GEMINI_MODELS = ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-flash-latest")
+
+
+class ScreenshotReadError(Exception):
+    """No Gemini model returned usable counts."""
+
+
+def _setting(name: str) -> Optional[str]:
+    try:
+        import streamlit as st
+
+        if name in st.secrets:
+            return st.secrets[name]
+    except Exception:
+        pass
+    return os.environ.get(name)
+
+
+def model_order() -> List[str]:
+    preferred = _setting("GEMINI_MODEL")
+    return list(dict.fromkeys([*([preferred] if preferred else []), *GEMINI_MODELS]))
+
 
 def _get_api_key(preferred_api_key: Optional[str] = None) -> Optional[str]:
     # Priority: explicit param > st.secrets > env var
@@ -70,20 +97,18 @@ def extract_counts_from_image(
 ) -> Tuple[str, Dict[str, int]]:
     """
     Calls Google GenAI to extract ingredient counts from the provided image.
-    Returns (raw_text_response, counts_dict).
+    Returns (model_used, counts_dict), or raises ScreenshotReadError.
     Secrets priority: provided api_key > st.secrets > env var
     """
     key = _get_api_key(api_key)
     if not key:
-        return "Missing API key.", {name: 0 for name in ingredient_names}
+        raise ScreenshotReadError("Missing API key.")
 
     try:
         from google import genai
-        from google.genai import types
+        from google.genai import errors, types
     except Exception as e:
-        return f"Failed to import google-genai. Please install 'google-genai'. Error: {e}", {
-            name: 0 for name in ingredient_names
-        }
+        raise ScreenshotReadError(f"Could not import google-genai: {e}") from e
 
     os.environ["GOOGLE_CLOUD_API_KEY"] = key
 
@@ -97,7 +122,7 @@ def extract_counts_from_image(
         mime_type=mime_type or "image/jpeg",
     )
 
-    # ingredient_names follows TT2 Alchemy Event.csv, i.e. the recipe sheet's header order.
+    # ingredient_names is the live recipe sheet's header order, which changes with each event.
     ingredient_list = ", ".join(ingredient_names)
     example = json.dumps({name: 2 for name in ingredient_names})
     prompt_text = f"""You are given a screenshot of TT2 alchemy ingredients.
@@ -118,7 +143,7 @@ Output must be JSON only."""
     # Ask the model to produce an object with integer properties per ingredient
     schema_properties = {name: {"type": "INTEGER"} for name in ingredient_names}
     generate_content_config = types.GenerateContentConfig(
-        max_output_tokens=2048,
+        max_output_tokens=8192,
         safety_settings=[
             types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="OFF"),
             types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="OFF"),
@@ -131,7 +156,7 @@ Output must be JSON only."""
             "properties": schema_properties,
             "additionalProperties": False,
         },
-        # gemini-3.8-flash rejects thinking_budget and the "minimal" level.
+        # "low" is accepted by every model in GEMINI_MODELS; "minimal" is not.
         thinking_config=types.ThinkingConfig(thinking_level="low"),
     )
 
@@ -142,30 +167,34 @@ Output must be JSON only."""
         ),
     ]
 
-    # Stream and collect
-    full_text = ""
-    for chunk in client.models.generate_content_stream(
-        model="gemini-3.8-flash",
-        contents=contents,
-        config=generate_content_config,
-    ):
-        if getattr(chunk, "text", None):
-            full_text += chunk.text
+    failures = []
+    for model in model_order():
+        try:
+            full_text = "".join(
+                chunk.text
+                for chunk in client.models.generate_content_stream(
+                    model=model, contents=contents, config=generate_content_config
+                )
+                if getattr(chunk, "text", None)
+            )
+        except errors.APIError as exc:
+            if exc.code == 401:
+                raise ScreenshotReadError("Google rejected the API key.") from exc
+            failures.append(f"{model}: {exc.code}")
+            continue
+        parsed = _load_json_object(full_text)
+        if parsed and any(name in parsed for name in ingredient_names):
+            known = {name: parsed[name] for name in ingredient_names if name in parsed}
+            return model, _parse_counts_from_json_like(known, ingredient_names)
+        failures.append(f"{model}: no counts returned")
+    raise ScreenshotReadError("No Gemini model could read the screenshot (" + "; ".join(failures) + ").")
 
-    # Try to parse JSON directly; if not, fallback to flexible parsing
-    parsed: Optional[dict] = None
+
+def _load_json_object(text: str) -> Optional[dict]:
+    """The JSON object in text, even if the model wrapped it in other words."""
+    match = re.search(r"\{[\s\S]*\}", text)
     try:
-        parsed = json.loads(full_text)
-    except Exception:
-        # Fallback: extract a JSON block if model wrapped it
-        match = re.search(r"\{[\s\S]*\}", full_text)
-        if match:
-            try:
-                parsed = json.loads(match.group(0))
-            except Exception:
-                parsed = None
-
-    counts = _parse_counts_from_json_like(parsed if parsed is not None else full_text, ingredient_names)
-    return full_text, counts
-
-
+        parsed = json.loads(match.group(0)) if match else None
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None

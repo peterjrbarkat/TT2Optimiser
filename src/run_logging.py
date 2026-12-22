@@ -65,20 +65,20 @@ def log_run(ingredient_counts, importance_scores, ingredient_order, loot_order) 
         return False
     try:
         ws = _get_worksheet()
-        header = _build_header(ingredient_order, loot_order)
-
-        # Write the header row once if the sheet has no content yet.
-        # Note: gspread returns [[]] (truthy) for an empty sheet, so check
-        # for actual cell content rather than truthiness of the list.
-        existing = ws.get_all_values()
-        if not any(any(cell for cell in row) for row in existing):
-            ws.append_row(header, value_input_option="USER_ENTERED")
+        # Ingredients and their order change between events, so match the columns
+        # already in the sheet by name and add any that are new.
+        header = ws.row_values(1)
+        missing = [name for name in _build_header(ingredient_order, loot_order) if name not in header]
+        if missing:
+            header = header + missing
+            if len(header) > ws.col_count:
+                ws.add_cols(len(header) - ws.col_count)
+            ws.update(range_name="A1", values=[header])
 
         timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        row = [timestamp]
-        row += [ingredient_counts.get(name, "") for name in ingredient_order]
-        row += [importance_scores.get(name, "") for name in loot_order]
-        ws.append_row(row, value_input_option="USER_ENTERED")
+        values = {**importance_scores, **ingredient_counts, _TIMESTAMP_COL: timestamp}
+        row = [values.get(name, "") for name in header]
+        ws.append_row(row, value_input_option="USER_ENTERED", table_range="A1")
 
         # New row won't appear in the cached fetch until it is invalidated.
         fetch_runs.clear()

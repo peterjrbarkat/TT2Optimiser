@@ -151,7 +151,7 @@ def create_transition_df_from_inventory(inventory_df):
     return pd.DataFrame(transitions)
 
 
-def highlight_changes(df):
+def highlight_changes(df, ingredients):
     """
     Highlight cells where values differ from the previous row.
     - Skip highlighting the first row entirely
@@ -196,9 +196,10 @@ def highlight_changes(df):
     # put the first action value to ""
     rounded_df.loc[rounded_df.index[0], "Action"] = ""
 
-    # reorder the columns so that the columns after Scale are put after Action
+    # put the loot columns straight after Action, ahead of the ingredients
     columns = list(rounded_df.columns)
-    columns = columns[:2] + columns[columns.index('Scale')+1:] + columns[2:columns.index('Scale')]
+    stock = [c for c in columns[2:] if c in ingredients]
+    columns = columns[:2] + [c for c in columns[2:] if c not in ingredients] + stock
     rounded_df = rounded_df[columns]
 
     # drop the step column

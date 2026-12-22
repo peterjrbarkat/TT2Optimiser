@@ -1,6 +1,7 @@
 """Clean a TT2 Alchemy recipe matrix and update TT2 Alchemy Event.csv when every cell validates.
 
 Usage:
+    python update_alchemy_csv.py [--dry-run]            # newest tab of the community sheet
     python update_alchemy_csv.py --source "<Google Sheets URL | file.xlsx | file.csv>" [--dry-run]
 """
 
@@ -10,7 +11,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from src.alchemy_cleaner import CleanerError, CleanResult, run_clean
+from src.alchemy_cleaner import RECIPE_SHEET_URL, CleanerError, CleanResult, run_clean
 
 ROOT = Path(__file__).resolve().parent
 
@@ -19,7 +20,8 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--source", required=True, help="Google Sheets URL (with gid), .xlsx, or .csv")
+    parser.add_argument("--source", default=RECIPE_SHEET_URL,
+                        help="Google Sheets URL, .xlsx, or .csv (default: the community sheet)")
     parser.add_argument("--dry-run", action="store_true", help="validate and report without replacing the CSV")
     parser.add_argument("--target", default=str(ROOT / "TT2 Alchemy Event.csv"), help="production CSV")
     parser.add_argument("--sheet", help="worksheet name, local .xlsx only")

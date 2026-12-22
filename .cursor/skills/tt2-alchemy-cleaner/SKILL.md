@@ -24,7 +24,7 @@ When invoked, expect the user to provide a Google Sheets URL or a local CSV/XLSX
    - summarise automatic mappings;
    - summarise differences versus the previous production CSV;
    - confirm that `TT2 Alchemy Event.csv` was replaced;
-   - note that the screenshot prompt in `src/genai_client.py` builds its ingredient order from the CSV, so it follows the new sheet order with no edits.
+   - note that the screenshot prompt in `src/genai_client.py` builds its ingredient order from the live sheet, so it follows the new sheet order with no edits.
 
 6. If FAIL:
    - do not manually edit the production CSV to make it pass;
