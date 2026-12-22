@@ -108,6 +108,8 @@ The app reads the community sheet (`RECIPE_SHEET_URL` in `src/alchemy_cleaner.py
 ### Gemini model
 `GEMINI_MODELS` in `src/genai_client.py` lists stable models, newest first. If one is retired or fails, the app tries the next. When Google releases a new stable model, add it at the front, or set `GEMINI_MODEL` in the app's secrets to use it without a code change.
 
+`tests/screenshots/` holds real screenshots with their correct counts. Add one for each new event, as `<version>.png` and `<version>.json`. See `tests/test_screenshots.py` for how to run them against Gemini.
+
 
 ### Updating the recipes by hand
 `update_alchemy_csv.py` reads a community recipe spreadsheet, cleans it, and replaces `TT2 Alchemy Event.csv` only if every recipe cell is valid.
