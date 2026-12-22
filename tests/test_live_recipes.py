@@ -76,6 +76,11 @@ class LiveRecipeTests(unittest.TestCase):
         self.assertEqual(live.skipped, ["Leaf + Leaf: 4 Moon Rocks", "Leaf + Sand: 1 Currency or 2 Currency"])
         self.assertEqual(live.frame.loc["Sand", "Leaf"], "")
 
+    def test_spelling_corrections_are_listed(self):
+        live = build(("8.2", {"cells": {("Leaf", "Leaf"): "7 Curency", ("Sand", "Sand"): "Watr"}}))
+        self.assertEqual((live.known, live.frame.loc["Sand", "Sand"]), (36, "Water"))
+        self.assertEqual(live.corrected, ["7 Curency -> 7 Currency", "Watr -> Water"])
+
     def test_markup_in_ingredient_names_is_refused(self):
         with self.assertRaisesRegex(CleanerError, "unexpected ingredient names"):
             build(("8.2", {"names": ["<img src=x>", *NAMES[1:]]}))

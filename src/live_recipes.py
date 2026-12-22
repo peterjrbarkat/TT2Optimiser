@@ -13,6 +13,7 @@ import pandas as pd
 
 from src.alchemy_cleaner import (
     RECIPE_SHEET_URL,
+    SPELLING,
     VALID,
     CleanerError,
     clean_matrix,
@@ -29,6 +30,7 @@ class LiveRecipes:
     known: int
     total: int
     skipped: list[str] = field(default_factory=list)
+    corrected: list[str] = field(default_factory=list)
     fetched_at: datetime.datetime | None = None
 
 
@@ -53,12 +55,14 @@ def build_live_recipes(payload: bytes, reward_keys: list[str]) -> LiveRecipes:
                 known += 1
     if not known:
         raise CleanerError(f"{matrix.sheet} has no usable recipes yet.")
+    rules = [a.mapping_rule for row in grid for a in row]
     return LiveRecipes(
         frame=pd.DataFrame(values, index=names, columns=names),
         sheet=matrix.sheet,
         known=known,
         total=len(names) * (len(names) + 1) // 2,
         skipped=skipped,
+        corrected=list(dict.fromkeys(r.removeprefix(SPELLING) for r in rules if r.startswith(SPELLING))),
         fetched_at=datetime.datetime.now(datetime.timezone.utc),
     )
 
