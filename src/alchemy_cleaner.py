@@ -33,43 +33,36 @@ class CleanerError(Exception):
     """Expected failure. The production CSV is left untouched."""
 
 
-# Historical spreadsheet wording, matched case-insensitively. Targets must be
-# current optimiser keys, otherwise the cell stays unsupported.
+# Sheet wording that isn't just a singular, plural or misspelling of a reward key.
+# Targets must be current optimiser keys, otherwise the cell stays unsupported.
 REWARD_ALIASES = {
-    "pet egg": "Eggs",
     "pet eggs": "Eggs",
-    "wild card": "Wildcards",
     "wild cards": "Wildcards",
-    "skill point": "Skill Points",
-    "skill points": "Skill Points",
-    "clan scroll": "Clan Scroll",
-    "clan scrolls": "Clan Scroll",
-    "fortune scroll": "Fortune Scroll",
-    "fortune scrolls": "Fortune Scroll",
+    "perks": "Perk Tickets",  # Perks were replaced by Perk Tickets in the game.
     "fortune hero weapons": "Hero Weapons",
     "legendary insult": "Legendary Equipment",
-    "safety tongs (event set)": "Event Equipment",
-    "unique equipment (elder snow cap)": "Event Equipment",
-    "unique equipment (the retaliator reforged)": "Event Equipment",
 }
 
-# Whole-cell overrides, applied before compound detection. Only user-approved
-# values belong here; any other compound reward still fails.
-EXACT_VALUES = {
-    "avatar + 108 currency": "108 Currency",
+# "Rare Equipment (Item Name)", "Legendary (Item Name)", "Item Name (Event Set)" and so on.
+# The item's name doesn't matter, only its tier.
+EQUIPMENT_TIERS = {
+    "common": "Common Equipment",
+    "rare": "Rare Equipment",
+    "legendary": "Legendary Equipment",
+    "leg.": "Legendary Equipment",
+    "event": "Event Equipment",
+    "unique": "Event Equipment",
 }
-
-EQUIPMENT_VARIANTS = [
-    (re.compile(r"^event equipment\s*\(.*\)$", re.IGNORECASE), "Event Equipment"),
-    (re.compile(r"^legendary equip(?:ment)?\s*\(.*\)$", re.IGNORECASE), "Legendary Equipment"),
-]
+EQUIPMENT_WORDS = ("equipment", "equip", "piece", "set")
 
 ARCHIVE_TERMS = ("archive", "archived", "old", "copy", "unsorted")
 NOT_RECIPES = (*ARCHIVE_TERMS, "missing")
 MIN_LIVE_INGREDIENTS = 8
 VALID = ("ingredient", "supported_reward")
+SPELLING = "spelling: "
 
-QUANTITY_RE = re.compile(r"^x?(\d+)\s+(.+)$", re.IGNORECASE)
+QUANTITY_RE = re.compile(r"^x?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*(\D.*)$", re.IGNORECASE)
+BRACKET_RE = re.compile(r"^(.*?)\s*\((.*)\)$")
 CANONICAL_RE = re.compile(r"^([1-9]\d*) (.+)$")
 COMPOUND_RE = re.compile(r"\S\s*\+\s*\S")
 ERROR_RE = re.compile(r"^#[A-Z0-9/_]+[!?]?$")
@@ -427,6 +420,91 @@ def current_matrix(payload: bytes, keys: list[str]) -> Matrix:
     return best[0]
 
 
+def edit_distance(a: str, b: str) -> int:
+    """Letters added, dropped, changed or swapped to turn one word into the other."""
+    rows = [list(range(len(b) + 1))]
+    for i, x in enumerate(a, 1):
+        row = [i]
+        for j, y in enumerate(b, 1):
+            best = min(rows[-1][j] + 1, row[-1] + 1, rows[-1][j - 1] + (x != y))
+            if i > 1 and j > 1 and x == b[j - 2] and a[i - 2] == y:
+                best = min(best, rows[-2][j - 2] + 1)
+            row.append(best)
+        rows.append(row)
+    return rows[-1][-1]
+
+
+def closest(text: str, vocabulary: dict[str, str]) -> tuple[str | None, bool]:
+    """(target, was_misspelt) for text, or (None, False) when nothing is clearly meant.
+
+    Every word must be nearly right: 1 slip in 4-5 letters, 2 in 6 or more. That
+    fixes "Legendery Equipment" without turning "Mythic" or "Hero Scroll" into
+    something else. A tie between two targets is not a match.
+    """
+    folded = text.casefold()
+    if folded in vocabulary:
+        return vocabulary[folded], False
+    words, scores = folded.split(), {}
+    for phrase, target in vocabulary.items():
+        if phrase.replace(" ", "") == folded.replace(" ", ""):
+            score = 0
+        else:
+            wanted = phrase.split()
+            if len(wanted) != len(words):
+                continue
+            slips = [edit_distance(a, b) for a, b in zip(words, wanted)]
+            if any(n > (0 if len(b) < 4 else 1 if len(b) < 6 else 2) for n, b in zip(slips, wanted)):
+                continue
+            score = sum(slips)
+        scores[target] = min(score, scores.get(target, score))
+    best = [target for target, score in scores.items() if score == min(scores.values())]
+    return (best[0], True) if len(best) == 1 else (None, False)
+
+
+def reward_vocabulary(keys: list[str]) -> dict[str, str]:
+    """Every accepted phrase, singular and plural, mapped to its optimiser key."""
+    phrases = {**REWARD_ALIASES, **{key.casefold(): key for key in keys}}
+    for tier, key in EQUIPMENT_TIERS.items():
+        phrases.update({f"{tier} {word}": key for word in EQUIPMENT_WORDS})
+    vocabulary = {}
+    for phrase, key in phrases.items():
+        if key in keys:
+            vocabulary[phrase] = key
+            vocabulary.setdefault(phrase[:-1] if phrase.endswith("s") else phrase + "s", key)
+    return vocabulary
+
+
+def match_reward(description: str, keys: list[str]) -> tuple[str | None, bool]:
+    vocabulary = reward_vocabulary(keys)
+    bracket = BRACKET_RE.match(description)
+    if not bracket:
+        return closest(description, vocabulary)
+    equipment = {phrase: key for phrase, key in vocabulary.items() if key.endswith("Equipment")}
+    tiers = {tier: key for tier, key in EQUIPMENT_TIERS.items() if key in keys}
+    for part, phrases in ((bracket[1], {**equipment, **tiers}), (bracket[2], equipment)):
+        key, misspelt = closest(part, phrases)
+        if key:
+            return key, misspelt
+    return None, False
+
+
+def drop_avatar(text: str) -> str:
+    """The currency half of "Avatar + 108 Currency" or "Avatar (110 Currency)", else text unchanged."""
+    bracket = BRACKET_RE.match(text)
+    parts = [bracket[1], bracket[2]] if bracket else [p.strip() for p in text.split("+")]
+    if len(parts) != 2:
+        return text
+    for avatar, other in (parts, parts[::-1]):
+        amount = QUANTITY_RE.match(other)
+        if (
+            amount
+            and closest(amount[2], {"currency": "Currency"})[0]
+            and closest((avatar.split() or [""])[-1], {"avatar": "Avatar"})[0]
+        ):
+            return other
+    return text
+
+
 def normalise_recipe_value(source, ingredients: list[str], keys: list[str]) -> Audit:
     raw = "" if source is None else str(source)
     text = clean_text(raw)
@@ -437,45 +515,39 @@ def normalise_recipe_value(source, ingredients: list[str], keys: list[str]) -> A
             optimizer_key=key, mapping_rule=rule, was_changed=value != raw, parsed_reward=parsed,
         )
 
-    names = {name.casefold(): name for name in ingredients}
     if not text:
         return audit("blank", "", "blank")
-    if text.casefold() in EXACT_VALUES:
-        override = normalise_recipe_value(EXACT_VALUES[text.casefold()], ingredients, keys)
-        override.source_value, override.was_changed = raw, override.normalised_value != raw
-        override.mapping_rule = f"{text} -> {override.normalised_value}"
-        return override
-    if COMPOUND_RE.search(text):
+    reward = drop_avatar(text)
+    if COMPOUND_RE.search(reward):
         return audit("compound_reward", rule="compound_reward", parsed=text)
-    if text.casefold() in names:
-        name = names[text.casefold()]
-        return audit("ingredient", name, "identity" if name == text else f"{text} -> {name}")
+    names = {name.casefold(): name for name in ingredients}
+    match = QUANTITY_RE.match(reward)
+    if not match:
+        name, misspelt = closest(text, names)
+        if name:
+            rule = "identity" if name == text else f"{SPELLING if misspelt else ''}{text} -> {name}"
+            return audit("ingredient", name, rule)
 
-    match = QUANTITY_RE.match(text)
-    quantity, description = (int(match[1]), match[2]) if match else (1, text)
-    folded = description.casefold()
-    if match and folded in names:
+    quantity, description = (int(match[1].replace(",", "")), match[2]) if match else (1, reward)
+    if match and description.casefold() in names:
         return audit("ambiguous", rule="quantity_on_ingredient", parsed=description)
-
-    key, rule = None, ""
-    if folded in {k.casefold(): k for k in keys}:
-        key = {k.casefold(): k for k in keys}[folded]
-    elif folded in REWARD_ALIASES:
-        key = REWARD_ALIASES[folded]
-        rule = f"{description} -> {key}"
-    else:
-        for pattern, target in EQUIPMENT_VARIANTS:
-            if pattern.match(description):
-                key = target
-                rule = f"{description.split('(')[0].strip()} (...) -> {target}"
-                break
-    if key not in keys or quantity < 1:
+    key, misspelt = match_reward(description, keys)
+    # Only equipment is ever listed without an amount. Anything else has lost its number.
+    if not key or quantity < 1 or not (match or key.endswith("Equipment")):
         base = re.sub(r"\s*\(.*\)$", "", description) or description
         return audit("unsupported", rule="unmapped", quantity=quantity if match else None, parsed=base)
 
     value = f"{quantity} {key}"
-    if not rule:
-        rule = "identity" if value == text else f"{text} -> {value}"
+    if value == text:
+        rule = "identity"
+    elif misspelt:
+        rule = f"{SPELLING}{text} -> {value}"
+    elif reward != text:
+        rule = f"{text} -> {value}"
+    elif BRACKET_RE.match(description):
+        rule = f"{description.split('(')[0].strip()} (...) -> {key}"
+    else:
+        rule = f"{description} -> {key}"
     return audit("supported_reward", value, rule, quantity, key, key)
 
 

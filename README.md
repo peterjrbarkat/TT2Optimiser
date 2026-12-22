@@ -130,10 +130,14 @@ In Cursor you can run the same workflow with `/tt2-alchemy-cleaner` followed by 
 What the cleaner checks:
 - Only the tab named by `gid` is downloaded (as xlsx, so ingredient icons drawn with `=XLOOKUP("<ingredient>", Images!...)` resolve to the ingredient name).
 - The ingredient × ingredient matrix is found by its headers, so title rows, spacer columns, and different ingredients or orderings are fine. In a local workbook, sheets named `archive`, `old`, `copy`, or `unsorted` lose to the active matrix.
-- Every cell must end up as an exact ingredient name or `<number> <reward>`, where the reward is a key of `default_importance_scores` in `streamlit_app.py`. Known spreadsheet wording is mapped by explicit rules in `src/alchemy_cleaner.py` (`REWARD_ALIASES`, `EQUIPMENT_VARIANTS`, and `EXACT_VALUES` for approved one-off cells such as `Avatar + 108 Currency`), for example `x8 Pet Eggs` to `8 Eggs` and `Legendary Equipment (Madcap Goggles)` to `1 Legendary Equipment`.
-- Anything else fails and is listed with its ingredient pair and cell: unknown rewards (`Dust`, `Perks`, `Mythic Equipment (...)`), compound rewards (`Event Avatar + 97 Currency`), blank pairs, and pairs whose two directions disagree. A blank cell whose mirror pair is filled is copied from it.
+- Every cell must end up as an exact ingredient name or `<number> <reward>`, where the reward is a key of `default_importance_scores` in `streamlit_app.py`.
+  - Singulars and plurals both work, and other known wording is in `REWARD_ALIASES` in `src/alchemy_cleaner.py`, for example `x8 Pet Eggs` to `8 Eggs`.
+  - Named equipment counts by its tier: `Rare Equipment (Item Name)` is `1 Rare Equipment`. Unique Equipment counts as Event Equipment.
+  - `Avatar + 108 Currency` counts as `108 Currency`, for any amount.
+  - Small misspellings are corrected when only one ingredient or reward is close enough. The app lists every correction.
+- Anything else fails and is listed with its ingredient pair and cell: unknown rewards (`Dust`, `Mythic Equipment (...)`), other compound rewards, rewards with no amount, blank pairs, and pairs whose two directions disagree. A blank cell whose mirror pair is filled is copied from it.
 
-Each run writes `.alchemy/candidate.csv`, `.alchemy/mapping_audit.csv` (one row per cell with its original and cleaned value), and `.alchemy/validation_report.json`. On failure, `TT2 Alchemy Event.csv` is not touched. To support a new reward, first add it to `default_importance_scores` in `streamlit_app.py`. To accept new wording for an existing reward, add an explicit alias.
+Each run writes `.alchemy/candidate.csv`, `.alchemy/mapping_audit.csv` (one row per cell with its original and cleaned value), and `.alchemy/validation_report.json`. On failure, `TT2 Alchemy Event.csv` is not touched. To support a new reward, first add it to `default_importance_scores` in `streamlit_app.py`. To accept new wording for an existing reward, add an alias.
 
 Run the cleaner tests with `uv run python -m unittest discover -s tests -v`.
 

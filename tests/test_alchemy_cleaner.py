@@ -16,10 +16,12 @@ from src.alchemy_cleaner import (
     CleanerError,
     classify_canonical,
     load_reward_keys,
+    match_reward,
     normalise_recipe_value,
     parse_google_sheets_url,
     run_clean,
 )
+from src.config import get_ingredient_images
 from update_alchemy_csv import render_summary
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,11 +127,14 @@ class NormalisationTests(unittest.TestCase):
 
     def test_unsupported_terms_are_not_guessed(self):
         for source, parsed in {
-            "1 Perk": "Perk",
-            "3 Perks": "Perks",
             "1020 Dust": "Dust",
             "Mythic Equipment (Divine Cleave)": "Mythic Equipment",
-            "Unique Equipment (Maple Brush)": "Unique Equipment",
+            "2 Hero Scrolls": "Hero Scrolls",
+            "16 Raid Card Fragments": "Raid Card Fragments",
+            "Event Avatar": "Event Avatar",
+            "Egg": "Egg",
+            "Raid Cards": "Raid Cards",
+            "0 Currency": "Currency",
             "4 Moon Rocks": "Moon Rocks",
         }.items():
             result = normalise(source)
@@ -138,14 +143,50 @@ class NormalisationTests(unittest.TestCase):
             self.assertEqual(result.optimizer_key, "")
 
     def test_compound_reward_is_rejected(self):
-        result = normalise("Event Avatar + 97 Currency")
-        self.assertEqual(result.classification, "compound_reward")
-        self.assertNotEqual(result.normalised_value, "97 Currency")
+        for source in ("5 Eggs + 97 Currency", "Avatar + 5 Eggs", "Avatar + 9 Currency + 2 Eggs"):
+            self.assertEqual(normalise(source).classification, "compound_reward", source)
 
-    def test_approved_exact_values(self):
-        self.assertMaps("Avatar + 108 Currency", "108 Currency")
-        self.assertMaps("Unique Equipment (The Retaliator Reforged)", "1 Event Equipment")
-        self.assertEqual(normalise("Avatar + 110 Currency").classification, "compound_reward")
+    def test_avatar_with_currency_is_just_the_currency(self):
+        for source in ("Avatar + 108 Currency", "Event Avatar + 108 Currency", "108 Currency + Avatar",
+                       "Avatar (108 Currency)", "Avatr + 108 Curency"):
+            self.assertMaps(source, "108 Currency")
+
+    def test_singular_plural_and_number_formats(self):
+        for source, expected in {
+            "1 Pet Egg": "1 Eggs", "1 Egg": "1 Eggs", "1 Raid Card": "1 Raid Cards", "1 Wildcard": "1 Wildcards",
+            "1 Perk Ticket": "1 Perk Tickets", "3 Perks": "3 Perk Tickets", "1 Crafting Shard": "1 Crafting Shards",
+            "1 Fortune Weapon": "1 Fortune Weapons", "1 Hero Weapon": "1 Hero Weapons",
+            "12Currency": "12 Currency", "1,020 Currency": "1020 Currency",
+        }.items():
+            self.assertMaps(source, expected)
+
+    def test_named_items_count_by_tier(self):
+        for source, expected in {
+            "Common Equipment (Wooden Sword)": "1 Common Equipment",
+            "2 Rare Equipment (Helm)": "2 Rare Equipment",
+            "Legendary (The Titan Killer)": "1 Legendary Equipment",
+            "Leg. Equipment (Gunpowder Sparks)": "1 Legendary Equipment",
+            "Unique Equipment (Maple Brush)": "1 Event Equipment",
+            "Damon's Power (Unique Equipment)": "1 Event Equipment",
+        }.items():
+            self.assertMaps(source, expected)
+
+    def test_misspellings(self):
+        for source, expected in {
+            "Legendery Equipment (Granite Maul)": "1 Legendary Equipment", "12 Curreny": "12 Currency",
+            "5 Skil Points": "5 Skill Points", "10 RaidCards": "10 Raid Cards", "8 Wildcrads": "8 Wildcards",
+            "Cristal": "Crystal", "18 Comon Equipement": "18 Common Equipment",
+        }.items():
+            self.assertMaps(source, expected)
+            self.assertTrue(normalise(source).mapping_rule.startswith("spelling: "), source)
+
+    def test_no_reward_or_ingredient_is_mistaken_for_another(self):
+        everything = list(get_ingredient_images())
+        for name in everything:
+            others = [other for other in everything if other != name]
+            self.assertEqual(normalise(name, others).classification, "unsupported", name)
+        for key in KEYS:
+            self.assertEqual(match_reward(key, [k for k in KEYS if k != key])[0], None, key)
 
     def test_final_check_ignores_aliases(self):
         self.assertEqual(classify_canonical("8 Pet Eggs", ["Leaf"], KEYS)[0], "unsupported")
@@ -172,7 +213,7 @@ class PipelineTests(TempRun):
         self.assertEqual(self.target.read_bytes(), self.before)
 
     def test_failed_validation_leaves_production_bytes_unchanged(self):
-        result = self.run_csv(",A,B\nA,1 Perk,Event Avatar + 97 Currency\nB,Event Avatar + 97 Currency,2 Eggs\n")
+        result = self.run_csv(",A,B\nA,4 Dust,3 Eggs + 97 Currency\nB,3 Eggs + 97 Currency,2 Eggs\n")
         self.assertFalse(result.passed)
         self.assertFalse(result.updated)
         self.assertEqual(self.target.read_bytes(), self.before)

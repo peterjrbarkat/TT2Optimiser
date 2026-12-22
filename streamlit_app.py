@@ -1,15 +1,18 @@
 import sys
 from pathlib import Path
 
+import streamlit as st
+
 # Streamlit Cloud pulls new code into a running app without restarting it, which can
-# leave old copies of src/ in memory. Drop them whenever those files have changed.
+# leave old copies of src/ and its results in memory. Drop both when those files change.
 _src_version = tuple(sorted((f.name, f.stat().st_mtime_ns) for f in Path(__file__).with_name("src").glob("*.py")))
 if getattr(sys, "_tt2_src_version", None) != _src_version:
     for _name in [m for m in sys.modules if m == "src" or m.startswith("src.")]:
         sys.modules.pop(_name, None)
+    st.cache_data.clear()
+    st.cache_resource.clear()
     sys._tt2_src_version = _src_version
 
-import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 from src.config import get_ingredient_images
@@ -112,6 +115,9 @@ if live:
     if live.skipped:
         with st.expander(f"{len(live.skipped)} recipes in the sheet couldn't be read and are left out"):
             st.text("\n".join(live.skipped))
+    if live.corrected:
+        with st.expander(f"{len(live.corrected)} misspellings in the sheet were corrected"):
+            st.text("\n".join(live.corrected))
 else:
     st.warning("The community sheet can't be reached right now. Using the last saved recipes, which may be out of date.")
 if st.button("Check the sheet for new recipes"):
