@@ -24,6 +24,11 @@ import pandas as pd
 from openpyxl.utils import get_column_letter
 
 
+# Community workbook that players fill in during each event. No gid on purpose:
+# the newest visible recipe tab is picked on every download.
+RECIPE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1o95Ipwx6NIyFV3LCz9LGNbH9_WELHF-pbpkM31YwXyY/edit"
+
+
 class CleanerError(Exception):
     """Expected failure. The production CSV is left untouched."""
 
@@ -60,6 +65,8 @@ EQUIPMENT_VARIANTS = [
 ]
 
 ARCHIVE_TERMS = ("archive", "archived", "old", "copy", "unsorted")
+NOT_RECIPES = (*ARCHIVE_TERMS, "missing")
+MIN_LIVE_INGREDIENTS = 8
 VALID = ("ingredient", "supported_reward")
 
 QUANTITY_RE = re.compile(r"^x?(\d+)\s+(.+)$", re.IGNORECASE)
@@ -72,6 +79,9 @@ REWARD_LIKE_RE = re.compile(r"^x?\d", re.IGNORECASE)
 ICON_RE = re.compile(r'XLOOKUP\(\s*"([^"]+)"\s*,\s*Images!', re.IGNORECASE)
 SHEET_ID_RE = re.compile(r"docs\.google\.com/spreadsheets/d/([\w-]+)")
 GID_RE = re.compile(r"[?&#]gid=(\d+)")
+# Live names go straight into the page and the Gemini prompt, so allow plain words only.
+SAFE_NAME_RE = re.compile(r"[A-Za-z][A-Za-z -]{0,29}")
+VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
 
 
 @dataclass
@@ -220,7 +230,18 @@ def parse_google_sheets_url(url: str) -> tuple[str, str]:
 def download_google_sheet(url: str, timeout: int = 60) -> bytes:
     """Download only the gid tab as xlsx, which keeps the icon formulas the CSV export drops."""
     sheet_id, gid = parse_google_sheets_url(url)
-    export = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx&gid={gid}"
+    return _download(f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx&gid={gid}", timeout)
+
+
+def download_workbook(url: str, timeout: int = 60) -> bytes:
+    """Download every tab, so the current event's tab can be found without knowing its gid."""
+    sheet_id = SHEET_ID_RE.search(url)
+    if not sheet_id:
+        raise CleanerError(f"Not a Google Sheets URL: {url}")
+    return _download(f"https://docs.google.com/spreadsheets/d/{sheet_id.group(1)}/export?format=xlsx", timeout)
+
+
+def _download(export: str, timeout: int) -> bytes:
     try:
         with urllib.request.urlopen(export, timeout=timeout) as response:
             payload = response.read()
@@ -230,6 +251,8 @@ def download_google_sheet(url: str, timeout: int = 60) -> bytes:
         ) from exc
     except urllib.error.URLError as exc:
         raise CleanerError(f"Could not reach Google Sheets: {exc.reason}") from exc
+    except OSError as exc:
+        raise CleanerError(f"Google Sheets download was interrupted: {exc}") from exc
     if not payload.startswith(b"PK"):
         if not payload.strip():
             kind = "an empty response"
@@ -285,6 +308,26 @@ def load_xlsx(file, sheet: str | None = None) -> list[Sheet]:
         ]
         sheets.append(Sheet(name, rows))
     return sheets
+
+
+def load_event_tabs(payload: bytes) -> list[Sheet]:
+    """Visible tabs that could be the current event. Skips the rest unparsed, as some are huge."""
+    try:
+        values = openpyxl.load_workbook(io.BytesIO(payload), read_only=True, data_only=True)
+        formulas = openpyxl.load_workbook(io.BytesIO(payload), read_only=True)
+        sheets = []
+        for tab in values.worksheets:
+            if tab.sheet_state != "visible" or any(term in tab.title.casefold() for term in NOT_RECIPES):
+                continue
+            rows = zip(tab.iter_rows(), formulas[tab.title].iter_rows())
+            sheets.append(Sheet(tab.title, [
+                [Cell(_cell_text(v.value, f.value), f"{get_column_letter(c)}{r}")
+                 for c, (v, f) in enumerate(zip(value_row, formula_row), 1)]
+                for r, (value_row, formula_row) in enumerate(rows, 1)
+            ]))
+        return sheets
+    except Exception as exc:
+        raise CleanerError(f"Could not read workbook: {exc}") from exc
 
 
 def _cell_text(value, formula) -> str:
@@ -353,6 +396,34 @@ def detect_matrix(sheets: list[Sheet]) -> Matrix:
             "Several equally plausible recipe matrices found; pass --sheet to choose one:\n"
             + "\n".join(f"- {m.location}" for m in best)
         )
+    return best[0]
+
+
+def current_matrix(payload: bytes, keys: list[str]) -> Matrix:
+    """The current event's matrix: the visible recipe tab with the highest version in its name.
+
+    A tab counts from its first filled-in recipe, so a new event takes over
+    while players are still completing it.
+    """
+    ranked = []
+    for sheet in load_event_tabs(payload):
+        found = [m for m in find_matrices(sheet) if len(m.ingredients) >= MIN_LIVE_INGREDIENTS]
+        if not found:
+            continue
+        matrix = max(found, key=lambda m: len(m.ingredients))
+        unsafe = [name for name in matrix.ingredients if not SAFE_NAME_RE.fullmatch(name)]
+        if unsafe:
+            raise CleanerError(f"{sheet.name} has unexpected ingredient names: {unsafe}")
+        filled = sum(a.classification in VALID for row in clean_matrix(matrix, keys) for a in row)
+        if filled:
+            version = VERSION_RE.search(sheet.name)
+            ranked.append((tuple(map(int, version[0].split("."))) if version else (), matrix))
+    if not ranked:
+        raise CleanerError("No visible recipe tab with any recipes filled in was found.")
+    newest = max(version for version, _matrix in ranked)
+    best = [matrix for version, matrix in ranked if version == newest]
+    if len(best) > 1:
+        raise CleanerError("Several visible tabs could be the current event: " + ", ".join(m.sheet for m in best))
     return best[0]
 
 
@@ -562,7 +633,10 @@ def run_clean(
 ) -> CleanResult:
     """Clean ``source`` and replace ``target`` only if every cell validates."""
     keys = load_reward_keys(streamlit_path)
-    matrix = detect_matrix(load_source(source, sheet))
+    if SHEET_ID_RE.search(source) and not GID_RE.search(source) and not sheet:
+        matrix = current_matrix(download_workbook(source), keys)
+    else:
+        matrix = detect_matrix(load_source(source, sheet))
     grid = clean_matrix(matrix, keys)
 
     report_dir.mkdir(parents=True, exist_ok=True)

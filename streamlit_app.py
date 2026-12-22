@@ -7,14 +7,14 @@ from src.inventory_tracking import track_inventory_from_formatted_combos
 from src.inventory_tracking import highlight_changes
 import os
 import hashlib
-from src.genai_client import extract_counts_from_image
+from src.genai_client import ScreenshotReadError, extract_counts_from_image
+from src.live_recipes import fetch_live_recipes
 from src.optimizer import (
     FRONTIER_GAPS_PER_ITERATION,
     FRONTIER_POINTS,
     FRONTIER_REFINEMENTS,
     MAX_PER_ITEM_FIRST_BATCH,
     MAX_PER_ITEM_LOOT,
-    extract_loot,
     frontier_weight_sets,
     refinement_shares,
     refinement_should_stop,
@@ -28,9 +28,10 @@ from src.run_visualisation import render_runs_analysis
 
 ingredient_images = get_ingredient_images()
 
-# Load the CSV file
+st.set_page_config(layout="wide")
+
+# Last complete event table, used only when the live sheet cannot be read.
 file_path = 'TT2 Alchemy Event.csv'
-df = pd.read_csv(file_path, index_col=0)
 
 # Default importance scores
 default_importance_scores = {
@@ -51,23 +52,65 @@ default_importance_scores = {
     "Hero Weapons": 1
 }
 
-# Apply the function to the dataframe
-loot_df = df.map(lambda x: extract_loot(x, default_importance_scores.keys()))
+
+
+@st.cache_resource
+def last_good_recipes():
+    return {}
+
+
+@st.cache_data(ttl=600, show_spinner="Loading the latest recipes...")
+def load_live_recipes():
+    """The live sheet, re-read at most every 10 minutes. Failures are cached too, so clicks stay fast."""
+    try:
+        live = fetch_live_recipes(list(default_importance_scores))
+    except Exception as exc:  # noqa: BLE001 - a sheet problem must never take the app down
+        print(f"Live recipe sheet unavailable: {exc}")
+        return last_good_recipes().get("live"), False
+    last_good_recipes()["live"] = live
+    return live, True
+
+
+live, is_fresh = load_live_recipes()
+df = live.frame if live else pd.read_csv(file_path, index_col=0)
 
 # Extracting relevant data for optimization
 items = list(df.index)
-combinations = [(i, j) for i in items for j in items if i <= j]
+# Recipes nobody has filled in yet are blank and cannot be brewed.
+combinations = [(i, j) for i in items for j in items if i <= j and df.loc[i, j]]
+
+# A new event brings new ingredients, so results from the old set no longer apply.
+if st.session_state.get("ingredient_order") != items:
+    for key in ("explore_mode", "optimization_output", "max_results", "frontier",
+                "extracted_counts", "last_uploaded_image_hash"):
+        st.session_state.pop(key, None)
+    st.session_state["ingredient_order"] = items
 
 # Streamlit inputs
-st.set_page_config(layout="wide")
 st.title("TT2 Alchemy Event Optimizer")
 
-st.success("Updated for September 2026 Event! For any feedback or bugs, please reach out to peterbarkat@gmail.com")
+if live:
+    checked = f"{live.fetched_at:%d %b %H:%M} UTC"
+    summary = f"{live.sheet}: {live.known} of {live.total} recipes known, from the community sheet at {checked}."
+    if is_fresh:
+        st.success(summary)
+    else:
+        st.warning(f"The community sheet can't be reached right now. Using the last copy. {summary}")
+    if live.known < live.total:
+        st.info("Recipes that aren't known yet are left out, so results will improve as players fill in the sheet.")
+    if live.skipped:
+        with st.expander(f"{len(live.skipped)} recipes in the sheet couldn't be read and are left out"):
+            st.text("\n".join(live.skipped))
+else:
+    st.warning("The community sheet can't be reached right now. Using the last saved recipes, which may be out of date.")
+if st.button("Check the sheet for new recipes"):
+    load_live_recipes.clear()
+    st.rerun()
+st.caption("For any feedback or bugs, please reach out to peterbarkat@gmail.com")
 st.info('If the app is running slowly, try these alternative links: [V2](https://tt2optimiser-v2.streamlit.app/), [V3](https://tt2optimiser-v3.streamlit.app/), [V4](https://tt2optimiser-v4.streamlit.app/), [V5](https://tt2optimiser-v5.streamlit.app/).')
 
-# Editable dataframe for the CSV data
-with st.expander("Edit CSV Data", expanded=False):
-    edited_df = st.data_editor(df)
+with st.expander("Recipes in use", expanded=False):
+    st.dataframe(df)
 
 # Create input columns for the number of ingredients and the importance
 st.header("Input the number of ingredients and importance scores:")
@@ -100,15 +143,22 @@ with col1:
         # Only call the Google model when a new image is uploaded
         if st.session_state.get("last_uploaded_image_hash") != image_hash or "extracted_counts" not in st.session_state:
             with st.spinner("Calling Google model..."):
-                raw_text, counts_dict = extract_counts_from_image(
-                    image_bytes=image_bytes,
-                    mime_type=mime_type,
-                    ingredient_names=list(df.index),
-                    api_key=effective_api_key,
-                )
-            if counts_dict:
-                st.session_state["extracted_counts"] = counts_dict
-                st.session_state["last_uploaded_image_hash"] = image_hash
+                try:
+                    model_used, counts_dict = extract_counts_from_image(
+                        image_bytes=image_bytes,
+                        mime_type=mime_type,
+                        ingredient_names=items,
+                        api_key=effective_api_key,
+                    )
+                except ScreenshotReadError as exc:
+                    st.session_state["screenshot_status"] = f"{exc} Enter the counts below instead."
+                    counts_dict = {}
+                else:
+                    st.session_state["screenshot_status"] = f"Counts read by {model_used}. Check them below."
+            # Remember failures too, so the image isn't sent again on every click.
+            st.session_state["extracted_counts"] = counts_dict
+            st.session_state["last_uploaded_image_hash"] = image_hash
+        st.caption(st.session_state.get("screenshot_status", ""))
 
         # Show parsed dictionary if available (without re-calling the model)
         # if st.session_state.get("extracted_counts"):
@@ -197,7 +247,7 @@ def render_route(plan):
     st.subheader("Check brews:")
     st.write("Changes in the quantities are highlighted in yellow")
     inventory = track_inventory_from_formatted_combos(plan["ingredient_counts"], plan["formatted_combos"])
-    st.write(highlight_changes(inventory))
+    st.write(highlight_changes(inventory, items))
     with st.expander("Visualise results - (Experimental)", expanded=False):
         render_graph_visualization(
             plan["combos_used"], plan["ingredient_counts"], plan["total_loot"], plan["formatted_combos"]

@@ -12,7 +12,7 @@ The optimizer models the event as an integer linear program (via PuLP) and produ
 
 
 ### Features
-- Editable source data: tweak the CSV directly in-app
+- Live recipes: reads the community recipe sheet, even while it is still being filled in
 - Auto-read ingredient counts from a screenshot (optional Google API key)
 - User-adjustable importance scores to reflect your preferences
 - Optimal solution via linear programming
@@ -22,10 +22,11 @@ The optimizer models the event as an integer linear program (via PuLP) and produ
 
 ### Project layout
 - `streamlit_app.py`: Main Streamlit UI and optimization pipeline
-- `TT2 Alchemy Event.csv`: Base combinations and rewards
+- `TT2 Alchemy Event.csv`: Last complete recipe table, used when the live sheet can't be reached
 - `update_alchemy_csv.py`: Rebuilds `TT2 Alchemy Event.csv` from a new event spreadsheet (see below)
 - `src/`
   - `alchemy_cleaner.py`: Deterministic spreadsheet cleaning and validation used by `update_alchemy_csv.py`
+  - `live_recipes.py`: Reads the community sheet and turns it into the table the app uses
   - `genai_client.py`: Calls Google GenAI to parse ingredient counts from a screenshot
   - `inventory_tracking.py`: Inventory history + change highlighting
   - `graph_visualisation.py`: Experimental transitions visual
@@ -76,8 +77,8 @@ This enables the “Upload a screenshot” flow in the “Number of Ingredients�
 
 
 ### How to use the app
-1) Edit CSV (optional)
-   - Expand “Edit CSV Data” to view or tweak the data from `TT2 Alchemy Event.csv`. Changes are applied immediately to the optimization.
+1) Check the recipes (optional)
+   - The banner shows which event tab is in use and how many recipes are known. “Recipes in use” shows the full table.
 
 2) Enter ingredient counts
    - Either upload a lab screenshot to auto-extract counts (with API key set) or edit the counts table directly.
@@ -93,7 +94,24 @@ This enables the “Upload a screenshot” flow in the “Number of Ingredients�
      - “Visualise results (Experimental)”: a graph-style overview of transitions
 
 
-### Updating the recipes for a new event
+### Live recipe link
+The app reads the community sheet (`RECIPE_SHEET_URL` in `src/alchemy_cleaner.py`) at most every 10 minutes, or straight away with “Check the sheet for new recipes”.
+
+- It uses the visible recipe tab with the highest version in its name (`8.10` beats `8.9`), from its first filled-in recipe. Hidden, archive, copy and “Missing Recipes” tabs are ignored.
+- Blank, unrecognised and contradictory recipes are left out, and the last two are listed in the app. Everything else works as normal.
+- The ingredient order in the app and in the screenshot prompt comes from that tab.
+- If the sheet can't be read, the app uses its last good copy, then `TT2 Alchemy Event.csv`.
+
+`.github/workflows/recipes.yml` updates `TT2 Alchemy Event.csv` once a day, only when every recipe is valid. To run the same thing by hand, use `uv run python update_alchemy_csv.py`.
+
+
+### Gemini model
+`GEMINI_MODELS` in `src/genai_client.py` lists stable models, newest first. If one is retired or fails, the app tries the next. When Google releases a new stable model, add it at the front, or set `GEMINI_MODEL` in the app's secrets to use it without a code change.
+
+`tests/screenshots/` holds real screenshots with their correct counts. Add one for each new event, as `<version>.png` and `<version>.json`. See `tests/test_screenshots.py` for how to run them against Gemini.
+
+
+### Updating the recipes by hand
 `update_alchemy_csv.py` reads a community recipe spreadsheet, cleans it, and replaces `TT2 Alchemy Event.csv` only if every recipe cell is valid.
 
 1) Open the recipe tab in Google Sheets and copy the URL. It must include the tab's `gid`, and the sheet must be shared as "Anyone with the link can view".
