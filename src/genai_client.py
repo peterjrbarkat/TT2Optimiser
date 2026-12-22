@@ -26,6 +26,11 @@ def _setting(name: str) -> Optional[str]:
     return os.environ.get(name)
 
 
+def _log(message: str) -> None:
+    """Write to the app log, which only the app's owner can see."""
+    print(f"Gemini: {message}", flush=True)
+
+
 def model_order() -> List[str]:
     preferred = _setting("GEMINI_MODEL")
     return list(dict.fromkeys([*([preferred] if preferred else []), *GEMINI_MODELS]))
@@ -179,16 +184,20 @@ Output must be JSON only."""
                 if getattr(chunk, "text", None)
             )
         except errors.APIError as exc:
+            _log(f"{model} failed: {exc.code} {exc.status}: {exc.message}")
             if exc.code == 401:
                 raise ScreenshotReadError("Google rejected the API key.") from exc
             failures.append(f"{model}: {exc.code}")
             continue
         except httpx.HTTPError as exc:
+            _log(f"{model} failed: {type(exc).__name__}: {exc}")
             raise ScreenshotReadError("Couldn't connect to Google.") from exc
         parsed = _load_json_object(full_text)
         if parsed and any(name in parsed for name in ingredient_names):
             known = {name: parsed[name] for name in ingredient_names if name in parsed}
+            _log(f"screenshot read by {model}")
             return model, _parse_counts_from_json_like(known, ingredient_names)
+        _log(f"{model} failed: no counts in its reply: {full_text[:200]!r}")
         failures.append(f"{model}: no counts returned")
     raise ScreenshotReadError("No Gemini model could read the screenshot (" + "; ".join(failures) + ").")
 
