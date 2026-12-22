@@ -112,7 +112,12 @@ class GeminiTests(unittest.TestCase):
         self.assertIn("exact order:\nLeaf, Sand\n", self.read(['{"Leaf": 1}'], ("Leaf", "Sand"))[1][0][1])
 
     def test_retired_model_falls_back(self):
-        (model, _counts), calls = self.read([404, "not json", '{"Sand": 1}'])
+        with mock.patch("builtins.print") as log:
+            (model, _counts), calls = self.read([404, "not json", '{"Sand": 1}'])
+        logged = [call.args[0] for call in log.call_args_list]
+        self.assertRegex(logged[0], "gemini-helium failed: 404 .*x")
+        self.assertIn("gemini-4-hydrogen failed: no counts", logged[1])
+        self.assertIn("read by gemini-3.8-flash", logged[2])
         self.assertEqual(model, "gemini-3.8-flash")
         self.assertEqual(len(calls), 3)
 
