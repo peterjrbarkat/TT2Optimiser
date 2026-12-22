@@ -1,3 +1,14 @@
+import sys
+from pathlib import Path
+
+# Streamlit Cloud pulls new code into a running app without restarting it, which can
+# leave old copies of src/ in memory. Drop them whenever those files have changed.
+_src_version = tuple(sorted((f.name, f.stat().st_mtime_ns) for f in Path(__file__).with_name("src").glob("*.py")))
+if getattr(sys, "_tt2_src_version", None) != _src_version:
+    for _name in [m for m in sys.modules if m == "src" or m.startswith("src.")]:
+        sys.modules.pop(_name, None)
+    sys._tt2_src_version = _src_version
+
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
